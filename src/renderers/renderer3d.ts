@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { ARENA_RADIUS, SURFACE_COLLISION_Y } from '../game/config.ts';
+import { compute3DPortraitZoomScale, compute3DTargetFov } from '../game/mobile.ts';
 import { getDuneHeight } from '../game/terrain.ts';
 import type { GameEvent, GameState, Worm } from '../game/types.ts';
 import type { IGameRenderer } from './renderer.ts';
@@ -78,6 +79,7 @@ export class Renderer3D implements IGameRenderer {
   private active = false;
   private width = 1280;
   private height = 720;
+  private isCompactMobile = false;
 
   private sandColorMap!: THREE.CanvasTexture;
   private sandBumpMap!: THREE.CanvasTexture;
@@ -158,11 +160,20 @@ export class Renderer3D implements IGameRenderer {
   private tempXAxis = new THREE.Vector3(1, 0, 0);
 
   constructor() {
+    const isCoarse =
+      typeof window !== 'undefined' &&
+      (window.matchMedia?.('(pointer: coarse)').matches || navigator.maxTouchPoints > 0);
+    this.isCompactMobile = isCoarse && Math.min(window.screen.width, window.screen.height) <= 900;
+
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+    this.renderer.setPixelRatio(
+      this.isCompactMobile
+        ? Math.min(1.5, window.devicePixelRatio || 1)
+        : Math.min(2, window.devicePixelRatio || 1),
+    );
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.06;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -489,8 +500,9 @@ export class Renderer3D implements IGameRenderer {
     const sun = new THREE.DirectionalLight(0xffe2b6, 2.3);
     sun.position.set(-70, 78, -58);
     sun.castShadow = true;
-    sun.shadow.mapSize.width = 2048;
-    sun.shadow.mapSize.height = 2048;
+    const shadowRes = this.isCompactMobile ? 1024 : 2048;
+    sun.shadow.mapSize.width = shadowRes;
+    sun.shadow.mapSize.height = shadowRes;
     sun.shadow.camera.near = 10;
     sun.shadow.camera.far = 260;
     const frustum = 124;
@@ -558,7 +570,7 @@ export class Renderer3D implements IGameRenderer {
 
   private buildDesertTerrain(): void {
     const outerRadius = ARENA_RADIUS + 140;
-    const segs = 128;
+    const segs = this.isCompactMobile ? 96 : 128;
     const geo = new THREE.PlaneGeometry(outerRadius * 2, outerRadius * 2, segs, segs);
     geo.rotateX(-Math.PI / 2);
 
@@ -1757,9 +1769,11 @@ export class Renderer3D implements IGameRenderer {
     const targetLookZ = player.z + Math.sin(player.angle) * lookAhead;
 
     this.currentZoom += (this.targetZoom - this.currentZoom) * (1 - Math.exp(-7.5 * clampedDt));
-    const camHeight = (state.status === 'TITLE' ? 34 : player.boosting ? 45 : 40) * this.currentZoom;
-    const camBackZ = (state.status === 'TITLE' ? 34 : player.boosting ? 39 : 33) * this.currentZoom;
-    (this.scene.fog as THREE.FogExp2).density = 0.0042 / Math.sqrt(this.currentZoom);
+    const portraitScale = compute3DPortraitZoomScale(this.width, this.height);
+    const effectiveZoom = this.currentZoom * portraitScale;
+    const camHeight = (state.status === 'TITLE' ? 34 : player.boosting ? 45 : 40) * effectiveZoom;
+    const camBackZ = (state.status === 'TITLE' ? 34 : player.boosting ? 39 : 33) * effectiveZoom;
+    (this.scene.fog as THREE.FogExp2).density = 0.0042 / Math.sqrt(effectiveZoom);
     const orbitX = state.status === 'TITLE' ? Math.sin(state.time * 0.16) * 24 : 0;
 
     const desiredCamX = targetLookX + orbitX;
@@ -1801,7 +1815,7 @@ export class Renderer3D implements IGameRenderer {
       this.ambientDust.geometry.attributes.position.needsUpdate = true;
     }
 
-    const targetFov = player.boosting ? 54 : 48;
+    const targetFov = compute3DTargetFov(this.width, this.height, player.boosting);
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
       this.camera.fov += (targetFov - this.camera.fov) * (1 - Math.exp(-4.0 * clampedDt));
       this.camera.updateProjectionMatrix();

@@ -1,4 +1,5 @@
 import { ARENA_RADIUS, SURFACE_COLLISION_Y } from '../game/config.ts';
+import { compute2DBaseZoom } from '../game/mobile.ts';
 import type { GameEvent, GameState, Worm, WormArchetype } from '../game/types.ts';
 import type { IGameRenderer } from './renderer.ts';
 
@@ -336,8 +337,7 @@ export class Renderer2D implements IGameRenderer {
     const targetX = player.x + Math.cos(player.angle) * lookAhead;
     const targetZ = player.z + Math.sin(player.angle) * lookAhead;
     this.currentZoomFactor += (this.targetZoomFactor - this.currentZoomFactor) * (1 - Math.exp(-7.5 * clampedDt));
-    const responsiveBase = Math.min(this.width, this.height) / 92;
-    const baseZoom = Math.max(6.2, Math.min(11.0, responsiveBase));
+    const baseZoom = compute2DBaseZoom(this.width, this.height);
     const zoomedBase = baseZoom / this.currentZoomFactor;
     const targetZoom = state.status === 'TITLE' ? zoomedBase * 0.85 : player.boosting ? zoomedBase * 0.88 : zoomedBase;
 

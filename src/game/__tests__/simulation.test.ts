@@ -13,6 +13,15 @@ import {
   SURFACE_COLLISION_Y,
   TAKEDOWN_BASE_BONUS,
 } from '../config.ts';
+import { InputManager } from '../input.ts';
+import {
+  compute2DBaseZoom,
+  compute3DPortraitZoomScale,
+  compute3DTargetFov,
+  computePinchZoomDelta,
+  stepFloatingJoystick,
+  TOUCH_JOYSTICK_MAX_RADIUS,
+} from '../mobile.ts';
 import { GameSimulation, buildStraightPathHistory, sampleWormSegments } from '../simulation.ts';
 import { getDuneHeight, getDuneNormal } from '../terrain.ts';
 import type { BurrowState, InputState } from '../types.ts';
@@ -467,5 +476,139 @@ describe('GameSimulation', () => {
       sim.step(FIXED_DT, { steerWorldDir: null, turnAxis: 1, boost: false });
     }
     expect(sim.state.player.angularVel).toBeGreaterThan(0);
+  });
+
+  it('scales mobile/tablet camera framing and computes pinch zoom and floating joystick safely', () => {
+    // Laptop (1280x800) stays untouched
+    expect(compute2DBaseZoom(1280, 800)).toBeCloseTo(800 / 92, 4);
+    expect(compute3DPortraitZoomScale(1280, 800)).toBe(1.0);
+    expect(compute3DTargetFov(1280, 800, false)).toBe(48);
+    expect(compute3DTargetFov(1280, 800, true)).toBe(54);
+
+    // Portrait phone (390x844) pulls camera back for horizontal visibility
+    expect(compute2DBaseZoom(390, 844)).toBeCloseTo(390 / 92, 4);
+    expect(compute3DPortraitZoomScale(390, 844)).toBeGreaterThan(1.25);
+    expect(compute3DPortraitZoomScale(390, 844)).toBeLessThanOrEqual(1.5);
+    expect(compute3DTargetFov(390, 844, false)).toBeGreaterThan(52);
+
+    // Landscape phone (844x390) keeps 3D zoom scale at 1.0
+    expect(compute3DPortraitZoomScale(844, 390)).toBe(1.0);
+
+    // Tablet portrait (768x1024) applies moderate pull-back
+    const tabScale = compute3DPortraitZoomScale(768, 1024);
+    expect(tabScale).toBeGreaterThan(1.05);
+    expect(tabScale).toBeLessThan(compute3DPortraitZoomScale(390, 844));
+
+    // Pinch-in zooms out (+), spread-out zooms in (-), both clamped
+    expect(computePinchZoomDelta(200, 150)).toBeGreaterThan(0);
+    expect(computePinchZoomDelta(150, 200)).toBeLessThan(0);
+    expect(computePinchZoomDelta(500, 50)).toBeLessThanOrEqual(0.18);
+    expect(computePinchZoomDelta(50, 500)).toBeGreaterThanOrEqual(-0.18);
+    expect(computePinchZoomDelta(5, 100)).toBe(0);
+
+    // Floating joystick drags origin along when thumb exceeds maxRadius
+    const dead = stepFloatingJoystick(100, 100, 103, 102);
+    expect(dead.active).toBe(false);
+    const far = stepFloatingJoystick(100, 100, 220, 100);
+    expect(far.active).toBe(true);
+    expect(far.originX).toBeCloseTo(220 - TOUCH_JOYSTICK_MAX_RADIUS, 4);
+    expect(Math.hypot(far.dx, far.dz)).toBeCloseTo(TOUCH_JOYSTICK_MAX_RADIUS, 4);
+  });
+
+  it('never steers toward screen (0,0) after touch release or ghost mouse events', () => {
+    const winHandlers = new Map<string, ((e: unknown) => void)[]>();
+    const docHandlers = new Map<string, ((e: unknown) => void)[]>();
+    const elHandlers = new Map<string, ((e: unknown) => void)[]>();
+
+    const makeTarget = (map: Map<string, ((e: unknown) => void)[]>) => ({
+      addEventListener: (type: string, fn: (e: unknown) => void) => {
+        const list = map.get(type) ?? [];
+        list.push(fn);
+        map.set(type, list);
+      },
+      removeEventListener: (type: string, fn: (e: unknown) => void) => {
+        const list = map.get(type) ?? [];
+        map.set(type, list.filter((f) => f !== fn));
+      },
+    });
+
+    const emit = (map: Map<string, ((e: unknown) => void)[]>, type: string, evt: unknown) => {
+      for (const fn of map.get(type) ?? []) fn(evt);
+    };
+
+    const prevWindow = (globalThis as Record<string, unknown>).window;
+    const prevDocument = (globalThis as Record<string, unknown>).document;
+
+    (globalThis as Record<string, unknown>).window = makeTarget(winHandlers);
+    (globalThis as Record<string, unknown>).document = {
+      ...makeTarget(docHandlers),
+      hidden: false,
+      body: { classList: { add: () => undefined } },
+    };
+
+    const stage = makeTarget(elHandlers) as unknown as HTMLElement;
+    const sim = new GameSimulation({ initialMode: '3d', selfCollision: false }, makeRng(99));
+    sim.start();
+    const state = sim.getState();
+    let screenToWorldCalls = 0;
+    const screenToWorld = (cx: number, cy: number) => {
+      screenToWorldCalls++;
+      return { dx: cx - 500, dz: cy - 500 };
+    };
+
+    const input = new InputManager(stage, {});
+    try {
+      // Touch down & drag right
+      emit(elHandlers, 'pointerdown', { pointerType: 'touch', pointerId: 1, clientX: 200, clientY: 500, button: 0 });
+      emit(winHandlers, 'pointermove', { pointerType: 'touch', pointerId: 1, clientX: 260, clientY: 500 });
+      const right = input.getInput(state, screenToWorld);
+      expect(right.steerWorldDir).toEqual({ dx: 58, dz: 0 });
+
+      // Touch drag left
+      emit(winHandlers, 'pointermove', { pointerType: 'touch', pointerId: 1, clientX: 140, clientY: 500 });
+      const left = input.getInput(state, screenToWorld);
+      expect(left.steerWorldDir).not.toBeNull();
+      expect(left.steerWorldDir!.dx).toBeLessThan(0);
+      expect(left.steerWorldDir!.dz).toBe(0);
+
+      // Lift finger -> must hold heading (null), NOT call screenToWorldDirection(0, 0)
+      emit(winHandlers, 'pointerup', { pointerType: 'touch', pointerId: 1 });
+      const released = input.getInput(state, screenToWorld);
+      expect(released.steerWorldDir).toBeNull();
+      expect(screenToWorldCalls).toBe(0);
+
+      // Ghost mouse event right after touch must be ignored
+      emit(elHandlers, 'pointermove', { pointerType: 'mouse', pointerId: 2, clientX: 0, clientY: 0 });
+      const afterGhost = input.getInput(state, screenToWorld);
+      expect(afterGhost.steerWorldDir).toBeNull();
+      expect(screenToWorldCalls).toBe(0);
+    } finally {
+      input.dispose();
+      (globalThis as Record<string, unknown>).window = prevWindow;
+      (globalThis as Record<string, unknown>).document = prevDocument;
+    }
+
+    // Separate fresh desktop mouse session should still call screenToWorldDirection normally
+    const mouseWin = new Map<string, ((e: unknown) => void)[]>();
+    const mouseDoc = new Map<string, ((e: unknown) => void)[]>();
+    const mouseEl = new Map<string, ((e: unknown) => void)[]>();
+    (globalThis as Record<string, unknown>).window = makeTarget(mouseWin);
+    (globalThis as Record<string, unknown>).document = {
+      ...makeTarget(mouseDoc),
+      hidden: false,
+      body: { classList: { add: () => undefined } },
+    };
+    const mouseStage = makeTarget(mouseEl) as unknown as HTMLElement;
+    const mouseInput = new InputManager(mouseStage, {});
+    try {
+      emit(mouseEl, 'pointermove', { pointerType: 'mouse', pointerId: 3, clientX: 700, clientY: 400 });
+      const mouseRes = mouseInput.getInput(state, screenToWorld);
+      expect(mouseRes.steerWorldDir).toEqual({ dx: 200, dz: -100 });
+      expect(screenToWorldCalls).toBe(1);
+    } finally {
+      mouseInput.dispose();
+      (globalThis as Record<string, unknown>).window = prevWindow;
+      (globalThis as Record<string, unknown>).document = prevDocument;
+    }
   });
 });

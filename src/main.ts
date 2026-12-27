@@ -3,6 +3,7 @@ import {
   CAMERA_ZOOM_DEFAULT,
   CAMERA_ZOOM_MAX,
   CAMERA_ZOOM_MIN,
+  CAMERA_ZOOM_STEP,
   FIXED_DT,
 } from './game/config.ts';
 import { InputManager } from './game/input.ts';
@@ -118,6 +119,9 @@ function bootstrap(): void {
     onTogglePause: togglePause,
     onToggleMute: toggleMute,
     onToggleSelfCollision: toggleSelfCollision,
+    onZoomIn: () => applyZoom(zoomFactor - CAMERA_ZOOM_STEP),
+    onZoomOut: () => applyZoom(zoomFactor + CAMERA_ZOOM_STEP),
+    onTouchBoostChange: (active) => input.setTouchBoost(active),
   });
 
   const input = new InputManager(stage, {
@@ -125,6 +129,7 @@ function bootstrap(): void {
     onTogglePause: togglePause,
     onToggleMute: toggleMute,
     onZoomDelta: (delta) => applyZoom(zoomFactor + delta),
+    onTouchJoystickChange: (j) => hud.updateTouchJoystick(j),
     onUserGesture: () => sound.unlock(),
   });
 
@@ -137,7 +142,12 @@ function bootstrap(): void {
   hud.syncSettings(sim.getState());
   hud.update(sim.getState());
 
+  const handleOrientationChange = (): void => {
+    handleResize();
+    window.setTimeout(handleResize, 120);
+  };
   window.addEventListener('resize', handleResize);
+  window.addEventListener('orientationchange', handleOrientationChange);
 
   // Fixed-timestep simulation + smooth visual render loop
   let lastTime = performance.now();
@@ -184,6 +194,15 @@ function bootstrap(): void {
     renderer3d?.dispose();
     sound.dispose();
   });
+
+  // Register offline Service Worker in production builds (HTTPS or localhost)
+  if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('./sw.js').catch((err) => {
+        console.warn('Service worker registration skipped:', err);
+      });
+    });
+  }
 }
 
 bootstrap();

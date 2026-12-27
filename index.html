@@ -2,7 +2,15 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="theme-color" content="#1b1109" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="SHAI-HULUD" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+    <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png" />
     <title>SHAI-HULUD — Arrakis Sandworm</title>
     <link rel="stylesheet" href="/src/styles/main.css" />
   </head>
@@ -65,6 +73,12 @@
             <span class="radar-caption">THUMPER RADAR</span>
           </div>
           <div class="hud-actions">
+            <button type="button" class="icon-btn glass-panel" id="btn-zoom-out" title="Zoom Out" aria-label="Zoom out">
+              <span>−</span>
+            </button>
+            <button type="button" class="icon-btn glass-panel" id="btn-zoom-in" title="Zoom In" aria-label="Zoom in">
+              <span>+</span>
+            </button>
             <button type="button" class="icon-btn glass-panel" id="btn-mute" title="Toggle Audio [M]" aria-label="Toggle audio">
               <span id="mute-icon">♪</span>
             </button>
@@ -73,6 +87,15 @@
             </button>
           </div>
         </div>
+
+        <div id="touch-joystick" class="touch-joystick hidden" aria-hidden="true">
+          <div class="touch-joystick-knob" id="touch-joystick-knob"></div>
+        </div>
+
+        <button type="button" id="btn-touch-boost" class="touch-boost-btn glass-panel" aria-label="Hold to boost">
+          <span class="touch-boost-ring"></span>
+          <span class="touch-boost-label">BOOST</span>
+        </button>
 
         <div class="hud-bottom-center">
           <div class="control-legend glass-panel">
@@ -133,6 +156,7 @@
               <span class="best-value" id="title-best-score">0</span>
             </div>
           </div>
+          <p class="touch-hint">Drag anywhere to steer · Pinch or −/+ to zoom · Hold BOOST</p>
         </div>
       </div>
 

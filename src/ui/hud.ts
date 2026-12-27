@@ -1,4 +1,5 @@
 import { ARENA_RADIUS, SURFACE_COLLISION_Y } from '../game/config.ts';
+import type { TouchJoystickVisual } from '../game/input.ts';
 import type { GameState, RenderMode } from '../game/types.ts';
 
 export interface HudCallbacks {
@@ -10,6 +11,9 @@ export interface HudCallbacks {
   onTogglePause: () => void;
   onToggleMute: () => void;
   onToggleSelfCollision: () => void;
+  onZoomIn: () => void;
+  onZoomOut: () => void;
+  onTouchBoostChange: (active: boolean) => void;
 }
 
 export class HudController {
@@ -38,6 +42,9 @@ export class HudController {
   private titleMode3d: HTMLButtonElement;
   private btnPauseMode: HTMLButtonElement;
   private muteIconEl: HTMLElement;
+  private touchBoostBtn: HTMLButtonElement;
+  private touchJoystickEl: HTMLElement;
+  private touchJoystickKnobEl: HTMLElement;
 
   private selfColBtn: HTMLButtonElement;
   private selfColLabel: HTMLElement;
@@ -90,6 +97,9 @@ export class HudController {
     this.titleMode3d = document.getElementById('title-mode-3d') as HTMLButtonElement;
     this.btnPauseMode = document.getElementById('btn-pause-mode') as HTMLButtonElement;
     this.muteIconEl = document.getElementById('mute-icon')!;
+    this.touchBoostBtn = document.getElementById('btn-touch-boost') as HTMLButtonElement;
+    this.touchJoystickEl = document.getElementById('touch-joystick')!;
+    this.touchJoystickKnobEl = document.getElementById('touch-joystick-knob')!;
 
     this.selfColBtn = document.getElementById('toggle-self-collision') as HTMLButtonElement;
     this.selfColLabel = document.getElementById('self-collision-label')!;
@@ -116,6 +126,27 @@ export class HudController {
     document.getElementById('btn-go-title')?.addEventListener('click', () => this.callbacks.onReturnTitle());
     document.getElementById('btn-pause')?.addEventListener('click', () => this.callbacks.onTogglePause());
     document.getElementById('btn-mute')?.addEventListener('click', () => this.callbacks.onToggleMute());
+    document.getElementById('btn-zoom-in')?.addEventListener('click', () => this.callbacks.onZoomIn());
+    document.getElementById('btn-zoom-out')?.addEventListener('click', () => this.callbacks.onZoomOut());
+
+    const releaseBoost = (): void => {
+      this.touchBoostBtn.classList.remove('pressed');
+      this.callbacks.onTouchBoostChange(false);
+    };
+    this.touchBoostBtn.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      try {
+        this.touchBoostBtn.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore browsers that reject synthetic pointer capture
+      }
+      this.touchBoostBtn.classList.add('pressed');
+      this.callbacks.onTouchBoostChange(true);
+    });
+    this.touchBoostBtn.addEventListener('pointerup', releaseBoost);
+    this.touchBoostBtn.addEventListener('pointercancel', releaseBoost);
+    this.touchBoostBtn.addEventListener('lostpointercapture', releaseBoost);
 
     this.btnMode2d.addEventListener('click', () => this.callbacks.onSetMode('2d'));
     this.btnMode3d.addEventListener('click', () => this.callbacks.onSetMode('3d'));
@@ -148,6 +179,15 @@ export class HudController {
         this.modeFlashEl.classList.remove('flash');
       });
     }
+  }
+
+  public updateTouchJoystick(j: TouchJoystickVisual): void {
+    this.touchJoystickEl.classList.toggle('hidden', !j.visible);
+    if (!j.visible) return;
+    this.touchJoystickEl.style.transform = `translate3d(${j.originX}px, ${j.originY}px, 0) translate(-50%, -50%)`;
+    const kx = j.knobX - j.originX;
+    const ky = j.knobY - j.originY;
+    this.touchJoystickKnobEl.style.transform = `translate3d(${kx}px, ${ky}px, 0)`;
   }
 
   public syncSettings(state: GameState): void {
@@ -212,7 +252,10 @@ export class HudController {
       this.lastBoostPct = boostPct;
       this.boostFillEl.style.width = `${boostPct}%`;
       this.boostPctEl.textContent = `${boostPct}%`;
+      this.touchBoostBtn.style.setProperty('--boost-pct', `${boostPct}%`);
+      this.touchBoostBtn.classList.toggle('depleted', boostPct < 5);
     }
+    this.touchBoostBtn.classList.toggle('boosting', state.player.boosting);
 
     if (state.combo !== this.lastCombo) {
       this.lastCombo = state.combo;
