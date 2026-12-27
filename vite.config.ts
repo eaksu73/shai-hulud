@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import type { Plugin } from 'vite';
 import { defineConfig } from 'vitest/config';
 
@@ -99,19 +101,110 @@ self.addEventListener('fetch', (event) => {
   };
 }
 
-export default defineConfig({
-  base: './',
-  plugins: [pwaOfflinePlugin()],
-  server: {
-    host: true,
-    port: 5179,
-  },
-  preview: {
-    host: true,
-    port: 4173,
-  },
-  test: {
-    environment: 'node',
-    include: ['src/**/*.test.{ts,mjs}'],
-  },
+function standaloneSingleFilePlugin(): Plugin {
+  return {
+    name: 'shai-hulud-standalone-singlefile',
+    apply: 'build',
+    enforce: 'post',
+    generateBundle(_options, bundle) {
+      const htmlAsset = bundle['index.html'];
+      if (!htmlAsset || htmlAsset.type !== 'asset') {
+        throw new Error('Standalone build expected index.html in bundle');
+      }
+
+      const jsChunks: string[] = [];
+      const cssParts: string[] = [];
+      const toDelete: string[] = [];
+
+      for (const [fileName, item] of Object.entries(bundle)) {
+        if (item.type === 'chunk') {
+          jsChunks.push(item.code);
+          toDelete.push(fileName);
+        } else if (fileName.endsWith('.css')) {
+          cssParts.push(typeof item.source === 'string' ? item.source : Buffer.from(item.source).toString('utf-8'));
+          toDelete.push(fileName);
+        }
+      }
+
+      let html =
+        typeof htmlAsset.source === 'string'
+          ? htmlAsset.source
+          : Buffer.from(htmlAsset.source).toString('utf-8');
+
+      // Remove external manifest, apple-touch-icon, module script, and stylesheet references
+      html = html.replace(/<link\b[^>]*rel=["'](?:manifest|apple-touch-icon|stylesheet)["'][^>]*>\s*/gi, '');
+      html = html.replace(/<script\b[^>]*\bsrc=["'][^"']+["'][^>]*><\/script>\s*/gi, '');
+
+      // Inline favicon SVG as data URI so even the tab icon works offline
+      const iconPath = path.resolve(process.cwd(), 'public', 'icon.svg');
+      if (fs.existsSync(iconPath)) {
+        const iconB64 = fs.readFileSync(iconPath).toString('base64');
+        html = html.replace(
+          /<link\b[^>]*rel=["']icon["'][^>]*>/i,
+          `<link rel="icon" type="image/svg+xml" href="data:image/svg+xml;base64,${iconB64}" />`,
+        );
+      } else {
+        html = html.replace(/<link\b[^>]*rel=["']icon["'][^>]*>\s*/gi, '');
+      }
+
+      // Use callback replacements so `$` tokens inside minified Three.js aren't interpreted
+      const combinedCss = cssParts.join('\n').replace(/<\/style/gi, '<\\/style');
+      const combinedJs = jsChunks.join('\n').replace(/<\/script/gi, '<\\/script');
+
+      if (combinedCss.length > 0) {
+        html = html.replace('</head>', () => `    <style>\n${combinedCss}\n    </style>\n  </head>`);
+      }
+      if (combinedJs.length > 0) {
+        html = html.replace('</body>', () => `    <script>\n${combinedJs}\n    </script>\n  </body>`);
+      }
+
+      for (const key of toDelete) {
+        delete bundle[key];
+      }
+      delete bundle['index.html'];
+
+      this.emitFile({
+        type: 'asset',
+        fileName: 'shai-hulud.html',
+        source: html,
+      });
+    },
+  };
+}
+
+export default defineConfig(({ mode }) => {
+  const isStandalone = mode === 'standalone';
+
+  return {
+    base: './',
+    plugins: [isStandalone ? standaloneSingleFilePlugin() : pwaOfflinePlugin()],
+    build: isStandalone
+      ? {
+          outDir: 'dist-standalone',
+          emptyOutDir: true,
+          copyPublicDir: false,
+          assetsInlineLimit: 100_000_000,
+          cssCodeSplit: false,
+          rollupOptions: {
+            output: {
+              format: 'iife',
+              name: 'ShaiHulud',
+              inlineDynamicImports: true,
+            },
+          },
+        }
+      : undefined,
+    server: {
+      host: true,
+      port: 5179,
+    },
+    preview: {
+      host: true,
+      port: 4173,
+    },
+    test: {
+      environment: 'node',
+      include: ['src/**/*.test.{ts,mjs}'],
+    },
+  };
 });

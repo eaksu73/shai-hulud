@@ -195,8 +195,12 @@ function bootstrap(): void {
     sound.dispose();
   });
 
-  // Register offline Service Worker in production builds (HTTPS or localhost)
-  if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+  // Register offline Service Worker in production builds (HTTPS or localhost only — never file://)
+  const canRegisterSW =
+    location.protocol === 'https:' ||
+    location.hostname === 'localhost' ||
+    location.hostname === '127.0.0.1';
+  if (import.meta.env.PROD && canRegisterSW && 'serviceWorker' in navigator) {
     window.addEventListener('load', () => {
       navigator.serviceWorker.register('./sw.js').catch((err) => {
         console.warn('Service worker registration skipped:', err);
