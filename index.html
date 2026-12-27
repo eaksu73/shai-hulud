@@ -1,0 +1,192 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>SHAI-HULUD — Arrakis Sandworm</title>
+    <link rel="stylesheet" href="/src/styles/main.css" />
+  </head>
+  <body>
+    <div id="app">
+      <!-- Live 2D & 3D Renderer Stage -->
+      <div id="stage" aria-label="Game canvas"></div>
+      <div id="mode-flash" aria-hidden="true"></div>
+      <div id="edge-vignette" aria-hidden="true"></div>
+
+      <!-- In-Game HUD -->
+      <div id="hud" class="hidden" aria-live="polite">
+        <div class="hud-top-left">
+          <div class="glass-panel stat-cluster">
+            <div class="stat-item stat-primary">
+              <span class="stat-label">SPICE</span>
+              <span class="stat-value" id="hud-score">0</span>
+            </div>
+            <div class="stat-divider"></div>
+            <div class="stat-item">
+              <span class="stat-label">LENGTH</span>
+              <span class="stat-value" id="hud-length">26</span>
+            </div>
+            <div class="stat-divider"></div>
+            <div class="stat-item">
+              <span class="stat-label">MAKERS</span>
+              <span class="stat-value" id="hud-takedowns">0</span>
+            </div>
+            <div class="stat-divider"></div>
+            <div class="stat-item">
+              <span class="stat-label">SUB-SAND</span>
+              <span class="stat-value" id="hud-crossings">0</span>
+            </div>
+          </div>
+
+          <div class="hud-boost-row">
+            <div class="glass-panel boost-panel">
+              <span class="boost-label">BOOST</span>
+              <div class="boost-track">
+                <div class="boost-fill" id="hud-boost-fill"></div>
+              </div>
+              <span class="boost-pct" id="hud-boost-pct">100%</span>
+            </div>
+            <div class="combo-badge hidden" id="hud-combo">×2</div>
+          </div>
+        </div>
+
+        <div class="hud-top-center">
+          <div class="mode-switch glass-panel" role="group" aria-label="View mode">
+            <button type="button" class="mode-btn" id="btn-mode-2d" data-mode="2d">2D</button>
+            <button type="button" class="mode-btn active" id="btn-mode-3d" data-mode="3d">3D</button>
+            <span class="mode-hint">[V]</span>
+          </div>
+          <div class="alert-banner hidden" id="hud-alert"></div>
+        </div>
+
+        <div class="hud-top-right">
+          <div class="radar-wrapper glass-panel">
+            <canvas id="minimap" width="160" height="160" aria-label="Desert seismic radar"></canvas>
+            <span class="radar-caption">THUMPER RADAR</span>
+          </div>
+          <div class="hud-actions">
+            <button type="button" class="icon-btn glass-panel" id="btn-mute" title="Toggle Audio [M]" aria-label="Toggle audio">
+              <span id="mute-icon">♪</span>
+            </button>
+            <button type="button" class="icon-btn glass-panel" id="btn-pause" title="Pause [P]" aria-label="Pause game">
+              <span>❚❚</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="hud-bottom-center">
+          <div class="control-legend glass-panel">
+            <span><kbd>Mouse</kbd> / <kbd>A</kbd><kbd>D</kbd> Steer</span>
+            <span class="dot">•</span>
+            <span><kbd>Space</kbd> / <kbd>Click</kbd> Boost</span>
+            <span class="dot">•</span>
+            <span><kbd>Scroll</kbd> Zoom</span>
+            <span class="dot">•</span>
+            <span><kbd>V</kbd> Switch 2D/3D</span>
+            <span class="dot">•</span>
+            <span><kbd>P</kbd> Pause</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Title Overlay -->
+      <div id="title-overlay" class="overlay">
+        <div class="title-card glass-panel">
+          <div class="eyebrow">ARRAKIS · DEEP DESERT</div>
+          <h1 class="game-title">SHAI-HULUD</h1>
+          <p class="subtitle">Ride the Maker across the golden dunes. Harvest Melange, cross safely above burrowing rivals, and ambush surfaced worms.</p>
+
+          <div class="feature-pills">
+            <div class="pill"><span class="pill-dot cyan"></span>Fremen Surface Rider</div>
+            <div class="pill"><span class="pill-dot amber"></span>Burrowing Rivals</div>
+            <div class="pill"><span class="pill-dot gold"></span>Safe Sub-Sand Crossing</div>
+          </div>
+
+          <div class="settings-grid">
+            <div class="setting-row">
+              <span class="setting-label">View Mode</span>
+              <div class="segmented" role="group" aria-label="Starting view mode">
+                <button type="button" class="seg-btn active" id="title-mode-3d" data-mode="3d">3D Arrakis</button>
+                <button type="button" class="seg-btn" id="title-mode-2d" data-mode="2d">2D Tactical</button>
+              </div>
+            </div>
+            <div class="setting-row">
+              <span class="setting-label">Classic Self-Collision</span>
+              <button type="button" class="toggle-btn" id="toggle-self-collision" aria-pressed="false">
+                <span class="toggle-track"><span class="toggle-thumb"></span></span>
+                <span class="toggle-text" id="self-collision-label">Off</span>
+              </button>
+            </div>
+            <div class="setting-row">
+              <span class="setting-label">Desert Audio</span>
+              <button type="button" class="toggle-btn active" id="toggle-audio" aria-pressed="true">
+                <span class="toggle-track"><span class="toggle-thumb"></span></span>
+                <span class="toggle-text" id="audio-label">On</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="title-cta-row">
+            <button type="button" class="primary-btn" id="btn-start">RIDE THE MAKER</button>
+            <div class="best-badge">
+              <span class="best-label">BEST HARVEST</span>
+              <span class="best-value" id="title-best-score">0</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Pause Overlay -->
+      <div id="pause-overlay" class="overlay hidden">
+        <div class="modal-card glass-panel">
+          <div class="eyebrow">PAUSED</div>
+          <h2 class="modal-title">STILLNESS ON THE DUNES</h2>
+          <div class="modal-actions">
+            <button type="button" class="primary-btn" id="btn-resume">RESUME RIDE</button>
+            <button type="button" class="secondary-btn" id="btn-pause-mode">SWITCH TO 2D MODE</button>
+            <button type="button" class="secondary-btn" id="btn-pause-restart">RESTART RUN</button>
+            <button type="button" class="ghost-btn" id="btn-pause-title">BACK TO TITLE</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Game Over Overlay -->
+      <div id="gameover-overlay" class="overlay hidden">
+        <div class="modal-card glass-panel">
+          <div class="eyebrow danger">TAKEN BY THE DESERT</div>
+          <h2 class="modal-title" id="go-reason">Crushed by a surfaced sandworm</h2>
+
+          <div class="go-stats">
+            <div class="go-stat">
+              <span class="go-stat-label">FINAL SPICE</span>
+              <span class="go-stat-value accent" id="go-score">0</span>
+            </div>
+            <div class="go-stat">
+              <span class="go-stat-label">BEST HARVEST</span>
+              <span class="go-stat-value" id="go-best">0</span>
+            </div>
+            <div class="go-stat">
+              <span class="go-stat-label">PEAK LENGTH</span>
+              <span class="go-stat-value" id="go-length">0</span>
+            </div>
+            <div class="go-stat">
+              <span class="go-stat-label">RIVALS TAKEN</span>
+              <span class="go-stat-value" id="go-takedowns">0</span>
+            </div>
+            <div class="go-stat wide">
+              <span class="go-stat-label">SUB-SAND CROSSINGS</span>
+              <span class="go-stat-value cyan" id="go-crossings">0</span>
+            </div>
+          </div>
+
+          <div class="modal-actions">
+            <button type="button" class="primary-btn" id="btn-retry">RIDE AGAIN</button>
+            <button type="button" class="ghost-btn" id="btn-go-title">BACK TO TITLE</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
