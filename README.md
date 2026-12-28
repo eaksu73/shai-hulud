@@ -1,5 +1,7 @@
 # SHAI-HULUD — Arrakis Sandworm
 
+**Play Online:** [https://eaksu73.github.io/shai-hulud/](https://eaksu73.github.io/shai-hulud/) *(served as a self-contained single-file HTML build via GitHub Pages; direct download: [`shai-hulud.html`](https://eaksu73.github.io/shai-hulud/shai-hulud.html))*
+
 A modern, *Dune*-inspired **2D & 3D** sandworm arcade web game built with **TypeScript**, **Three.js**, **HTML5 Canvas**, and **Vite**.
 
 Ride a towering sandworm across the dunes of Arrakis with a Fremen perched behind the maw, gripping twin Maker Hooks and leaning dynamically into every turn. Harvest Melange Spice, cross safely over burrowing rival worms, and ambush surfaced Makers inside the Shield Wall.
@@ -93,6 +95,7 @@ npm run dev
 | `npm run typecheck` | Run strict TypeScript type checking (`tsc --noEmit`) |
 | `npm test` | Run Vitest unit & asset tests (`17` tests across `2` files) |
 | `npm run build` | Build production bundle into `dist/` and generate versioned `dist/sw.js` |
+| `npm run build:standalone` | Build self-contained single-file HTML into `dist-standalone/shai-hulud.html` |
 | `npm run preview` | Preview the production build locally on port `4173` (`host: true`) |
 
 ---

@@ -226,7 +226,12 @@ function bootstrap(): void {
     location.protocol === 'https:' ||
     location.hostname === 'localhost' ||
     location.hostname === '127.0.0.1';
-  if (import.meta.env.PROD && canRegisterSW && 'serviceWorker' in navigator) {
+  if (
+    import.meta.env.PROD &&
+    import.meta.env.MODE !== 'standalone' &&
+    canRegisterSW &&
+    'serviceWorker' in navigator
+  ) {
     window.addEventListener('load', () => {
       navigator.serviceWorker.register('./sw.js').catch((err) => {
         console.warn('Service worker registration skipped:', err);
