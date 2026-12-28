@@ -166,4 +166,4 @@ Most gameplay and visual balance knobs live in [`src/game/config.ts`](src/game/c
 
 **SHAI-HULUD** is a non-commercial fan tribute inspired by Frank Herbert's *Dune* universe and the *Dune* films. *Dune*, *Arrakis*, *Fremen*, *Shai-Hulud*, and related terms are trademarks/properties of their respective owners.
 
-> **Before open-sourcing:** No `LICENSE` file is included yet—add your preferred open-source license (for example, MIT or Apache-2.0) to the repository root before publishing publicly.
+Licensed under the **MIT License** — see [`LICENSE`](./LICENSE) for full terms, scope notice, and the bundled `three.js` MIT license.

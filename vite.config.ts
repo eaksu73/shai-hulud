@@ -158,6 +158,13 @@ function standaloneSingleFilePlugin(): Plugin {
         html = html.replace('</body>', () => `    <script>\n${combinedJs}\n    </script>\n  </body>`);
       }
 
+      // Embed LICENSE + Three.js MIT notice as a valid HTML comment after <!doctype html>
+      const licensePath = path.resolve(process.cwd(), 'LICENSE');
+      if (fs.existsSync(licensePath)) {
+        const safeLicense = fs.readFileSync(licensePath, 'utf-8').trim().replace(/--/g, '==');
+        html = html.replace(/^(<!doctype html>)/i, (doctype) => `${doctype}\n<!--\n${safeLicense}\n-->`);
+      }
+
       for (const key of toDelete) {
         delete bundle[key];
       }
