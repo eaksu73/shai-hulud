@@ -13,6 +13,9 @@ export class SoundEngine {
   private rumbleGain: GainNode | null = null;
   private muted = false;
   private unlocked = false;
+  private lastRumble = -1;
+  private lastRumbleFreq = -1;
+  private lastWind = -1;
 
   public setMuted(muted: boolean): void {
     this.muted = muted;
@@ -111,9 +114,19 @@ export class SoundEngine {
     const targetFreq = boosting ? 62 : 44;
     const targetWind = state.status === 'PAUSED' ? 0.06 : boosting ? 0.28 : 0.16;
 
-    this.rumbleGain.gain.setTargetAtTime(targetRumble, now, 0.1);
-    this.rumbleOsc.frequency.setTargetAtTime(targetFreq, now, 0.12);
-    this.windGain.gain.setTargetAtTime(targetWind, now, 0.2);
+    // Only schedule automation when a target actually changes (avoids ~180 events/sec)
+    if (targetRumble !== this.lastRumble) {
+      this.lastRumble = targetRumble;
+      this.rumbleGain.gain.setTargetAtTime(targetRumble, now, 0.1);
+    }
+    if (targetFreq !== this.lastRumbleFreq) {
+      this.lastRumbleFreq = targetFreq;
+      this.rumbleOsc.frequency.setTargetAtTime(targetFreq, now, 0.12);
+    }
+    if (targetWind !== this.lastWind) {
+      this.lastWind = targetWind;
+      this.windGain.gain.setTargetAtTime(targetWind, now, 0.2);
+    }
   }
 
   public handleEvents(events: GameEvent[], state: GameState): void {

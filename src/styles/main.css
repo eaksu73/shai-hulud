@@ -184,7 +184,8 @@ body,
   border-radius: 99px;
   background: linear-gradient(90deg, #0284c7, #38bdf8, #fde047);
   box-shadow: 0 0 12px rgba(56, 189, 248, 0.65);
-  transition: width 0.08s linear;
+  transform-origin: left center;
+  transition: transform 0.08s linear;
 }
 
 .boost-pct {
@@ -1057,4 +1058,42 @@ body.touch-device .control-legend {
     width: 86px;
     height: 86px;
   }
+}
+
+/*
+ * iOS Safari / touch performance: a live backdrop blur over the 60 Hz WebGL canvas forces a
+ * framebuffer read-back + Gaussian pass per panel per frame. Use a solid tint instead.
+ */
+@media (pointer: coarse) {
+  .glass-panel {
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  .glass-panel:not(.touch-boost-btn) {
+    background: rgba(24, 14, 7, 0.86);
+  }
+}
+
+body.touch-device .glass-panel {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+body.touch-device .glass-panel:not(.touch-boost-btn) {
+  background: rgba(24, 14, 7, 0.86);
+}
+
+/* Optional ?fps diagnostics overlay */
+.perf-overlay {
+  position: fixed;
+  left: max(8px, env(safe-area-inset-left));
+  bottom: max(8px, env(safe-area-inset-bottom));
+  z-index: 40;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.72);
+  color: #a7f3d0;
+  font: 600 11px/1.3 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  pointer-events: none;
+  white-space: nowrap;
 }

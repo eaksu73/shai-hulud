@@ -149,6 +149,18 @@ function bootstrap(): void {
   window.addEventListener('resize', handleResize);
   window.addEventListener('orientationchange', handleOrientationChange);
 
+  // Optional diagnostics overlay: append ?fps to the URL (e.g. on iPhone) to see FPS & draw calls
+  const showPerf = new URLSearchParams(location.search).has('fps');
+  let perfEl: HTMLDivElement | null = null;
+  if (showPerf) {
+    perfEl = document.createElement('div');
+    perfEl.className = 'perf-overlay';
+    perfEl.textContent = '…';
+    document.body.appendChild(perfEl);
+  }
+  let perfFrames = 0;
+  let perfLast = performance.now();
+
   // Fixed-timestep simulation + smooth visual render loop
   let lastTime = performance.now();
   let accumulator = 0;
@@ -173,14 +185,28 @@ function bootstrap(): void {
 
     const events = sim.drainEvents();
     if (events.length > 0) {
-      renderer2d.handleEvents(events, sim.getState());
-      renderer3d?.handleEvents(events, sim.getState());
+      // Only the visible renderer spawns effects (the hidden one never renders, so its queues would just grow)
+      activeRenderer.handleEvents(events, sim.getState());
       sound.handleEvents(events, sim.getState());
     }
 
     sound.updateAmbient(sim.getState());
     activeRenderer.render(sim.getState(), rawDt);
     hud.update(sim.getState());
+
+    if (perfEl) {
+      perfFrames++;
+      const elapsed = now - perfLast;
+      if (elapsed >= 500) {
+        const fps = (perfFrames * 1000) / elapsed;
+        perfFrames = 0;
+        perfLast = now;
+        const stats = activeMode === '3d' && renderer3d ? renderer3d.getRenderStats() : null;
+        perfEl.textContent = stats
+          ? `${fps.toFixed(0)} FPS · ${stats.calls} draws · ${(stats.triangles / 1000).toFixed(1)}k tris · DPR ${stats.pixelRatio.toFixed(2)} · ${stats.lowPower ? 'LOW-POWER' : 'HIGH'}`
+          : `${fps.toFixed(0)} FPS · 2D`;
+      }
+    }
 
     requestAnimationFrame(frame);
   };

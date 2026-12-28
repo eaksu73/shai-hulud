@@ -1,26 +1,65 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { ARENA_RADIUS, SURFACE_COLLISION_Y } from '../game/config.ts';
-import { compute3DPortraitZoomScale, compute3DTargetFov } from '../game/mobile.ts';
+import {
+  compute3DPortraitZoomScale,
+  compute3DTargetFov,
+  getRender3DProfile,
+  isLowPowerDevice,
+  readDeviceTraits,
+  type Render3DProfile,
+} from '../game/mobile.ts';
 import { getDuneHeight } from '../game/terrain.ts';
 import type { GameEvent, GameState, Worm } from '../game/types.ts';
 import type { IGameRenderer } from './renderer.ts';
+import {
+  buildTubeIndices,
+  buildTubeUVs,
+  createRingTables,
+  maxSegmentY,
+  writeTubeRings,
+  type TubeBuildResult,
+  type TubeRingTables,
+} from './tubeGeometry.ts';
 
 const MAX_WORM_MESHES = 12;
 const MAX_TUBE_RINGS = 360;
-const RADIAL_SEGS = 22;
-const RING_VERTS = RADIAL_SEGS + 1;
+const TUBE_GIRTH = 1.16;
+/** Rivals whose every segment sits below this are fully hidden under the dunes — skip their tube. */
+const BURIED_TUBE_Y = -0.7;
 
 const MAX_SUBMERGED_MOUNDS = 460;
 const MAX_FURROW_STAMPS = 360;
 const FURROW_LIFETIME = 4.5;
 const MAX_SPICE_INSTANCES = 320;
-const MAX_GRAINS = 800;
-const MAX_PLUMES = 420;
 const MAX_TELEGRAPH_RINGS = 10;
 const DEPTH_SCALE = 5.8;
 
-const AMBIENT_DUST_COUNT = 220;
 const AMBIENT_BOX_XZ = 170;
+
+type SurfaceMaterial = THREE.MeshStandardMaterial | THREE.MeshLambertMaterial;
+
+interface SurfaceMatParams {
+  color?: THREE.ColorRepresentation;
+  map?: THREE.Texture;
+  bumpMap?: THREE.Texture;
+  bumpScale?: number;
+  roughnessMap?: THREE.Texture;
+  roughness?: number;
+  metalness?: number;
+  emissive?: THREE.ColorRepresentation;
+  emissiveIntensity?: number;
+  flatShading?: boolean;
+  alphaTest?: number;
+  side?: THREE.Side;
+}
+
+export interface Render3DStats {
+  calls: number;
+  triangles: number;
+  pixelRatio: number;
+  lowPower: boolean;
+}
 const AMBIENT_BOX_Y = 26;
 
 interface Particle3D {
@@ -49,17 +88,20 @@ interface FurrowPoint {
 interface WormTubeVisual {
   mesh: THREE.Mesh;
   geo: THREE.BufferGeometry;
-  mat: THREE.MeshStandardMaterial;
+  mat: SurfaceMaterial;
   positions: Float32Array;
-  uvs: Float32Array;
+  normals: Float32Array;
+  posAttr: THREE.BufferAttribute;
+  normAttr: THREE.BufferAttribute;
+  bounds: THREE.Sphere;
 }
 
 interface HeadAssembly {
   group: THREE.Group;
-  outerMat: THREE.MeshStandardMaterial;
-  teethMat: THREE.MeshStandardMaterial;
-  outerTeethGroup: THREE.Group;
-  innerTeethGroup: THREE.Group;
+  outerMat: SurfaceMaterial;
+  teethMat: SurfaceMaterial;
+  outerTeethGroup: THREE.Object3D;
+  innerTeethGroup: THREE.Object3D;
 }
 
 interface TelegraphVisual {
@@ -79,7 +121,12 @@ export class Renderer3D implements IGameRenderer {
   private active = false;
   private width = 1280;
   private height = 720;
-  private isCompactMobile = false;
+  private profile: Render3DProfile;
+  private ringTables: TubeRingTables;
+  private tubeCenterYs = new Float32Array(MAX_TUBE_RINGS);
+  private tubeResult: TubeBuildResult = { ringCount: 0, centerX: 0, centerY: 0, centerZ: 0, radius: 1 };
+  private grainCursor = 0;
+  private plumeCursor = 0;
 
   private sandColorMap!: THREE.CanvasTexture;
   private sandBumpMap!: THREE.CanvasTexture;
@@ -150,35 +197,30 @@ export class Renderer3D implements IGameRenderer {
   private tempHandL = new THREE.Vector3();
   private tempHandR = new THREE.Vector3();
   private tempDir = new THREE.Vector3();
-  private tempRight = new THREE.Vector3();
-  private tempNormUp = new THREE.Vector3();
-  private tempRefUp = new THREE.Vector3(0, 1, 0);
-  private tempFallbackUp = new THREE.Vector3(0, 0, 1);
   private tempUp = new THREE.Vector3(0, 1, 0);
   private tempPitchQuat = new THREE.Quaternion();
   private tempAlignQuat = new THREE.Quaternion();
   private tempXAxis = new THREE.Vector3(1, 0, 0);
 
   constructor() {
-    const isCoarse =
-      typeof window !== 'undefined' &&
-      (window.matchMedia?.('(pointer: coarse)').matches || navigator.maxTouchPoints > 0);
-    this.isCompactMobile = isCoarse && Math.min(window.screen.width, window.screen.height) <= 900;
+    // Low-power profile for phones and all iOS/iPadOS WebKit devices (desktop visuals unchanged).
+    // Override with ?quality=low or ?quality=high.
+    const qualityParam = new URLSearchParams(window.location.search).get('quality');
+    const lowPower =
+      qualityParam === 'low' ? true : qualityParam === 'high' ? false : isLowPowerDevice(readDeviceTraits());
+    this.profile = getRender3DProfile(lowPower);
+    this.ringTables = createRingTables(this.profile.radialSegments);
 
     this.renderer = new THREE.WebGLRenderer({
-      antialias: true,
+      antialias: this.profile.antialias,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(
-      this.isCompactMobile
-        ? Math.min(1.5, window.devicePixelRatio || 1)
-        : Math.min(2, window.devicePixelRatio || 1),
-    );
+    this.renderer.setPixelRatio(Math.min(this.profile.maxPixelRatio, window.devicePixelRatio || 1));
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.06;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = this.profile.softShadows ? THREE.PCFSoftShadowMap : THREE.BasicShadowMap;
     this.renderer.domElement.className = 'game-canvas canvas-3d';
 
     this.scene = new THREE.Scene();
@@ -202,6 +244,63 @@ export class Renderer3D implements IGameRenderer {
     this.buildSpicePool();
     this.buildParticleSystems();
     this.buildAmbientDust();
+  }
+
+  /** PBR on desktop; cheap per-fragment Lambert (no GGX/roughness map) on low-power devices. */
+  private makeSurfaceMat(p: SurfaceMatParams): SurfaceMaterial {
+    const params: Record<string, unknown> = {};
+    const assign = (key: string, value: unknown): void => {
+      if (value !== undefined) params[key] = value;
+    };
+    assign('color', p.color);
+    assign('map', p.map);
+    assign('bumpMap', p.bumpMap);
+    assign('bumpScale', p.bumpScale);
+    assign('emissive', p.emissive);
+    assign('emissiveIntensity', p.emissiveIntensity);
+    assign('flatShading', p.flatShading);
+    assign('alphaTest', p.alphaTest);
+    assign('side', p.side);
+    if (!this.profile.pbrMaterials) {
+      return new THREE.MeshLambertMaterial(params as THREE.MeshLambertMaterialParameters);
+    }
+    assign('roughnessMap', p.roughnessMap);
+    assign('roughness', p.roughness);
+    assign('metalness', p.metalness);
+    return new THREE.MeshStandardMaterial(params as THREE.MeshStandardMaterialParameters);
+  }
+
+  /** Bakes a ring of identical cone teeth into ONE geometry (1 draw call instead of dozens). */
+  private bakeRadialTeeth(
+    base: THREE.BufferGeometry,
+    count: number,
+    ringRadius: number,
+    tilt: number,
+    phase: number,
+  ): THREE.BufferGeometry {
+    const parts: THREE.BufferGeometry[] = [];
+    const o = new THREE.Object3D();
+    o.rotation.order = 'YXZ';
+    for (let t = 0; t < count; t++) {
+      const a = ((t + phase) / count) * Math.PI * 2;
+      o.position.set(Math.cos(a) * ringRadius, -0.02, Math.sin(a) * ringRadius);
+      o.rotation.set(0, -a, tilt);
+      o.updateMatrix();
+      parts.push(base.clone().applyMatrix4(o.matrix));
+    }
+    const merged = mergeGeometries(parts, false);
+    for (const p of parts) p.dispose();
+    if (!merged) throw new Error('Failed to merge worm baleen teeth geometry');
+    return merged;
+  }
+
+  public getRenderStats(): Render3DStats {
+    return {
+      calls: this.renderer.info.render.calls,
+      triangles: this.renderer.info.render.triangles,
+      pixelRatio: this.renderer.getPixelRatio(),
+      lowPower: this.profile.lowPower,
+    };
   }
 
   private createRoundGrainTexture(): void {
@@ -247,7 +346,7 @@ export class Renderer3D implements IGameRenderer {
 
   private createSandTextures(): void {
     // Organic strictly-periodic Wadi Rum sand texture (NO corduroy horizontal stripes!)
-    const size = 512;
+    const size = this.profile.textureSize;
     const cCanvas = document.createElement('canvas');
     cCanvas.width = size;
     cCanvas.height = size;
@@ -307,7 +406,8 @@ export class Renderer3D implements IGameRenderer {
 
   private createWormSkinTextures(): void {
     // Texture-perceived ancient armored plates: tight sharp seams, heavy rocky scars, calcified scabs & pitting
-    const size = 512;
+    const size = this.profile.textureSize;
+    const px = size / 512;
     const cCanvas = document.createElement('canvas');
     cCanvas.width = size;
     cCanvas.height = size;
@@ -381,14 +481,14 @@ export class Renderer3D implements IGameRenderer {
 
     // Ancient battle scars, sand-blasted abrasion gouges & jagged calcified fractures
     for (let i = 0; i < 95; i++) {
-      const sx = (i * 53.7) % size;
-      const sy = (i * 109.3) % size;
-      const len = 18 + (i % 6) * 12;
-      const sway = Math.sin(i * 2.7) * 11;
+      const sx = ((i * 53.7) % 512) * px;
+      const sy = ((i * 109.3) % 512) * px;
+      const len = (18 + (i % 6) * 12) * px;
+      const sway = Math.sin(i * 2.7) * 11 * px;
       const dark = i % 3 !== 0;
       cctx.strokeStyle = dark ? 'rgba(26, 18, 12, 0.42)' : 'rgba(222, 204, 174, 0.28)';
       bctx.strokeStyle = dark ? 'rgba(18, 18, 18, 0.65)' : 'rgba(245, 245, 245, 0.35)';
-      cctx.lineWidth = i % 5 === 0 ? 2.1 : 1.0;
+      cctx.lineWidth = Math.max(0.75, (i % 5 === 0 ? 2.1 : 1.0) * px);
       bctx.lineWidth = cctx.lineWidth;
       cctx.beginPath();
       cctx.moveTo(sx, sy);
@@ -500,18 +600,18 @@ export class Renderer3D implements IGameRenderer {
     const sun = new THREE.DirectionalLight(0xffe2b6, 2.3);
     sun.position.set(-70, 78, -58);
     sun.castShadow = true;
-    const shadowRes = this.isCompactMobile ? 1024 : 2048;
+    const shadowRes = this.profile.shadowMapSize;
     sun.shadow.mapSize.width = shadowRes;
     sun.shadow.mapSize.height = shadowRes;
     sun.shadow.camera.near = 10;
     sun.shadow.camera.far = 260;
-    const frustum = 124;
+    const frustum = this.profile.shadowFrustum;
     sun.shadow.camera.left = -frustum;
     sun.shadow.camera.right = frustum;
     sun.shadow.camera.top = frustum;
     sun.shadow.camera.bottom = -frustum;
     sun.shadow.bias = -0.0006;
-    sun.shadow.normalBias = 0.04;
+    sun.shadow.normalBias = this.profile.softShadows ? 0.04 : 0.08;
     this.scene.add(sun);
     this.scene.add(sun.target);
     this.sunLight = sun;
@@ -570,7 +670,7 @@ export class Renderer3D implements IGameRenderer {
 
   private buildDesertTerrain(): void {
     const outerRadius = ARENA_RADIUS + 140;
-    const segs = this.isCompactMobile ? 96 : 128;
+    const segs = this.profile.terrainSegments;
     const geo = new THREE.PlaneGeometry(outerRadius * 2, outerRadius * 2, segs, segs);
     geo.rotateX(-Math.PI / 2);
 
@@ -580,7 +680,7 @@ export class Renderer3D implements IGameRenderer {
     }
     geo.computeVertexNormals();
 
-    const mat = new THREE.MeshStandardMaterial({
+    const mat = this.makeSurfaceMat({
       map: this.sandColorMap,
       bumpMap: this.sandBumpMap,
       bumpScale: 0.22,
@@ -609,7 +709,7 @@ export class Renderer3D implements IGameRenderer {
   private buildShieldWall(): void {
     const count = 88;
     const rockGeo = new THREE.DodecahedronGeometry(1, 0);
-    const rockMat = new THREE.MeshStandardMaterial({
+    const rockMat = this.makeSurfaceMat({
       color: 0x5c3c28,
       roughness: 0.96,
       metalness: 0.04,
@@ -640,47 +740,33 @@ export class Renderer3D implements IGameRenderer {
   }
 
   private buildWormPools(): void {
-    // Verified outward-facing triangle winding (a, b, c) and (b, d, c)
-    const indexCount = (MAX_TUBE_RINGS - 1) * RADIAL_SEGS * 6;
-    const indices = new Uint32Array(indexCount);
-    let ptr = 0;
-    for (let r = 0; r < MAX_TUBE_RINGS - 1; r++) {
-      for (let s = 0; s < RADIAL_SEGS; s++) {
-        const a = r * RING_VERTS + s;
-        const b = a + 1;
-        const c = (r + 1) * RING_VERTS + s;
-        const d = c + 1;
-        indices[ptr++] = a;
-        indices[ptr++] = b;
-        indices[ptr++] = c;
-        indices[ptr++] = b;
-        indices[ptr++] = d;
-        indices[ptr++] = c;
-      }
-    }
-    const sharedIndexAttr = new THREE.BufferAttribute(indices, 1);
+    // Verified outward-facing triangle winding (a, b, c) and (b, d, c); static shared index + UV buffers
+    const radialSegs = this.ringTables.radialSegs;
+    const ringVerts = this.ringTables.ringVerts;
+    const sharedIndexAttr = new THREE.BufferAttribute(buildTubeIndices(MAX_TUBE_RINGS, radialSegs), 1);
+    const sharedUvAttr = new THREE.BufferAttribute(buildTubeUVs(MAX_TUBE_RINGS, radialSegs), 2);
 
     for (let i = 0; i < MAX_WORM_MESHES; i++) {
       const geo = new THREE.BufferGeometry();
-      const vertCount = MAX_TUBE_RINGS * RING_VERTS;
+      const vertCount = MAX_TUBE_RINGS * ringVerts;
       const positions = new Float32Array(vertCount * 3);
       const normals = new Float32Array(vertCount * 3);
-      const uvs = new Float32Array(vertCount * 2);
 
       const posAttr = new THREE.BufferAttribute(positions, 3);
       posAttr.setUsage(THREE.DynamicDrawUsage);
       const normAttr = new THREE.BufferAttribute(normals, 3);
       normAttr.setUsage(THREE.DynamicDrawUsage);
-      const uvAttr = new THREE.BufferAttribute(uvs, 2);
-      uvAttr.setUsage(THREE.DynamicDrawUsage);
 
       geo.setAttribute('position', posAttr);
       geo.setAttribute('normal', normAttr);
-      geo.setAttribute('uv', uvAttr);
+      geo.setAttribute('uv', sharedUvAttr);
       geo.setIndex(sharedIndexAttr);
       geo.setDrawRange(0, 0);
+      // Manually maintained bounding sphere → real frustum culling (main + shadow pass)
+      const bounds = new THREE.Sphere(new THREE.Vector3(), 1);
+      geo.boundingSphere = bounds;
 
-      const mat = new THREE.MeshStandardMaterial({
+      const mat = this.makeSurfaceMat({
         color: 0xffffff,
         map: this.wormSkinColorMap,
         bumpMap: this.wormSkinBumpMap,
@@ -693,11 +779,11 @@ export class Renderer3D implements IGameRenderer {
       const mesh = new THREE.Mesh(geo, mat);
       mesh.castShadow = true;
       mesh.receiveShadow = true;
-      mesh.frustumCulled = false;
+      mesh.frustumCulled = true;
       mesh.visible = false;
       this.scene.add(mesh);
 
-      this.wormTubes.push({ mesh, geo, mat, positions, uvs });
+      this.wormTubes.push({ mesh, geo, mat, positions, normals, posAttr, normAttr, bounds });
     }
 
     // Soft feathered sand-swell patch texture (blends smoothly into desert — zero hard orange banana seam!)
@@ -740,8 +826,13 @@ export class Renderer3D implements IGameRenderer {
     ];
     const funnelGeo = new THREE.LatheGeometry(funnelPoints, 32);
     const gulletGeo = new THREE.ConeGeometry(0.78, 1.55, 24);
+    // 56 slender outer baleen needles + 36 recessed inner bristles, each ring baked into ONE mesh
     const outerToothGeo = new THREE.ConeGeometry(0.025, 0.58, 4);
     const innerToothGeo = new THREE.ConeGeometry(0.018, 0.44, 4);
+    const outerTeethGeo = this.bakeRadialTeeth(outerToothGeo, 56, 0.58, Math.PI * 0.54, 0);
+    const innerTeethGeo = this.bakeRadialTeeth(innerToothGeo, 36, 0.46, Math.PI * 0.56, 0.5);
+    outerToothGeo.dispose();
+    innerToothGeo.dispose();
     const irisGeo = new THREE.CircleGeometry(0.86, 32);
     irisGeo.rotateX(-Math.PI / 2);
 
@@ -749,7 +840,7 @@ export class Renderer3D implements IGameRenderer {
       const group = new THREE.Group();
       group.visible = false;
 
-      const outerMat = new THREE.MeshStandardMaterial({
+      const outerMat = this.makeSurfaceMat({
         color: 0x9f8669,
         map: this.wormSkinColorMap,
         bumpMap: this.wormSkinBumpMap,
@@ -758,12 +849,12 @@ export class Renderer3D implements IGameRenderer {
         roughness: 0.9,
         metalness: 0.03,
       });
-      const teethMat = new THREE.MeshStandardMaterial({
+      const teethMat = this.makeSurfaceMat({
         color: 0xede0c8,
         roughness: 0.44,
         metalness: 0.03,
       });
-      const gulletMat = new THREE.MeshStandardMaterial({
+      const gulletMat = this.makeSurfaceMat({
         color: 0x100705,
         roughness: 1.0,
       });
@@ -789,34 +880,14 @@ export class Renderer3D implements IGameRenderer {
       iris.position.y = 0.44;
       group.add(iris);
 
-      // 56 slender outer baleen needles tucked neatly inside radius 0.84 pointing sharply inward
-      const outerTeethGroup = new THREE.Group();
+      // Outer baleen needles tucked neatly inside radius 0.84 pointing sharply inward (single draw)
+      const outerTeethGroup = new THREE.Mesh(outerTeethGeo, teethMat);
       outerTeethGroup.position.y = 0.5;
-      const outerCount = 56;
-      for (let t = 0; t < outerCount; t++) {
-        const a = (t / outerCount) * Math.PI * 2;
-        const tooth = new THREE.Mesh(outerToothGeo, teethMat);
-        tooth.position.set(Math.cos(a) * 0.58, -0.02, Math.sin(a) * 0.58);
-        tooth.rotation.order = 'YXZ';
-        tooth.rotation.y = -a;
-        tooth.rotation.z = Math.PI * 0.54;
-        outerTeethGroup.add(tooth);
-      }
       group.add(outerTeethGroup);
 
-      // 36 recessed inner baleen bristles
-      const innerTeethGroup = new THREE.Group();
+      // Recessed inner baleen bristles (single draw)
+      const innerTeethGroup = new THREE.Mesh(innerTeethGeo, teethMat);
       innerTeethGroup.position.y = 0.3;
-      const innerCount = 36;
-      for (let t = 0; t < innerCount; t++) {
-        const a = ((t + 0.5) / innerCount) * Math.PI * 2;
-        const tooth = new THREE.Mesh(innerToothGeo, teethMat);
-        tooth.position.set(Math.cos(a) * 0.46, -0.02, Math.sin(a) * 0.46);
-        tooth.rotation.order = 'YXZ';
-        tooth.rotation.y = -a;
-        tooth.rotation.z = Math.PI * 0.56;
-        innerTeethGroup.add(tooth);
-      }
       group.add(innerTeethGroup);
 
       this.scene.add(group);
@@ -852,7 +923,7 @@ export class Renderer3D implements IGameRenderer {
         side: THREE.DoubleSide,
         depthWrite: false,
       });
-      const teleMoundMat = new THREE.MeshStandardMaterial({
+      const teleMoundMat = this.makeSurfaceMat({
         color: 0xf0cfa0,
         map: this.sandColorMap,
         bumpMap: this.sandBumpMap,
@@ -912,10 +983,10 @@ export class Renderer3D implements IGameRenderer {
     bodyGroup.rotation.order = 'YXZ';
 
     // Authentic Dune Fremen desert costume: dark charcoal ribbed stillsuit under sand-taupe Jubba cloak & headscarf
-    const stillsuitMat = new THREE.MeshStandardMaterial({ color: 0x242629, roughness: 0.88, metalness: 0.08 });
-    const harnessMat = new THREE.MeshStandardMaterial({ color: 0x453528, roughness: 0.86, metalness: 0.06 });
-    const scarfMat = new THREE.MeshStandardMaterial({ color: 0xc2ae8c, roughness: 0.94 });
-    const jubbaMat = new THREE.MeshStandardMaterial({
+    const stillsuitMat = this.makeSurfaceMat({ color: 0x242629, roughness: 0.88, metalness: 0.08 });
+    const harnessMat = this.makeSurfaceMat({ color: 0x453528, roughness: 0.86, metalness: 0.06 });
+    const scarfMat = this.makeSurfaceMat({ color: 0xc2ae8c, roughness: 0.94 });
+    const jubbaMat = this.makeSurfaceMat({
       color: 0xb8a180,
       map: this.jubbaFabricMap,
       roughness: 0.96,
@@ -923,8 +994,8 @@ export class Renderer3D implements IGameRenderer {
       side: THREE.DoubleSide,
     });
     const eyeMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
-    const metalMat = new THREE.MeshStandardMaterial({ color: 0xd8d3ca, metalness: 0.84, roughness: 0.25 });
-    const crysMat = new THREE.MeshStandardMaterial({ color: 0xf0e7d6, roughness: 0.28, metalness: 0.1 });
+    const metalMat = this.makeSurfaceMat({ color: 0xd8d3ca, metalness: 0.84, roughness: 0.25 });
+    const crysMat = this.makeSurfaceMat({ color: 0xf0e7d6, roughness: 0.28, metalness: 0.1 });
 
     // Dark charcoal stillsuit torso & braced legs
     const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.48, 1.38, 10), stillsuitMat);
@@ -1036,6 +1107,13 @@ export class Renderer3D implements IGameRenderer {
     );
     this.scene.add(this.priedSeamMesh);
 
+    if (!this.profile.riderShadows) {
+      // Tiny rider parts add many shadow-pass draws for almost no visible shadow on phones
+      bodyGroup.traverse((o) => {
+        o.castShadow = false;
+      });
+    }
+
     this.riderBodyGroup = bodyGroup;
     group.add(bodyGroup);
     this.riderGroup = group;
@@ -1044,7 +1122,7 @@ export class Renderer3D implements IGameRenderer {
 
   private buildSpicePool(): void {
     const geo = new THREE.OctahedronGeometry(1, 0);
-    const mat = new THREE.MeshStandardMaterial({
+    const mat = this.makeSurfaceMat({
       color: 0xffffff,
       emissive: 0x5c2b04,
       emissiveIntensity: 0.6,
@@ -1060,11 +1138,13 @@ export class Renderer3D implements IGameRenderer {
 
   private buildParticleSystems(): void {
     // 1. Soft round sand grains (zero square blocks!)
-    this.grainPositions = new Float32Array(MAX_GRAINS * 3);
-    this.grainColors = new Float32Array(MAX_GRAINS * 3);
+    const maxGrains = this.profile.maxGrains;
+    this.grainPositions = new Float32Array(maxGrains * 3);
+    this.grainColors = new Float32Array(maxGrains * 3);
     const gGeo = new THREE.BufferGeometry();
-    gGeo.setAttribute('position', new THREE.BufferAttribute(this.grainPositions, 3));
-    gGeo.setAttribute('color', new THREE.BufferAttribute(this.grainColors, 3));
+    gGeo.setAttribute('position', new THREE.BufferAttribute(this.grainPositions, 3).setUsage(THREE.DynamicDrawUsage));
+    gGeo.setAttribute('color', new THREE.BufferAttribute(this.grainColors, 3).setUsage(THREE.DynamicDrawUsage));
+    gGeo.setDrawRange(0, 0);
     const gMat = new THREE.PointsMaterial({
       map: this.roundGrainMap,
       size: 1.55,
@@ -1078,7 +1158,7 @@ export class Renderer3D implements IGameRenderer {
     this.grainPoints.frustumCulled = false;
     this.scene.add(this.grainPoints);
 
-    for (let i = 0; i < MAX_GRAINS; i++) {
+    for (let i = 0; i < maxGrains; i++) {
       this.grains.push({
         active: false,
         x: 0,
@@ -1094,14 +1174,16 @@ export class Renderer3D implements IGameRenderer {
     }
 
     // 2. Volumetric backlit golden dust-plume veil billowing around the sandworm
-    this.plumePositions = new Float32Array(MAX_PLUMES * 3);
-    this.plumeColors = new Float32Array(MAX_PLUMES * 3);
+    const maxPlumes = this.profile.maxPlumes;
+    this.plumePositions = new Float32Array(maxPlumes * 3);
+    this.plumeColors = new Float32Array(maxPlumes * 3);
     const pGeo = new THREE.BufferGeometry();
-    pGeo.setAttribute('position', new THREE.BufferAttribute(this.plumePositions, 3));
-    pGeo.setAttribute('color', new THREE.BufferAttribute(this.plumeColors, 3));
+    pGeo.setAttribute('position', new THREE.BufferAttribute(this.plumePositions, 3).setUsage(THREE.DynamicDrawUsage));
+    pGeo.setAttribute('color', new THREE.BufferAttribute(this.plumeColors, 3).setUsage(THREE.DynamicDrawUsage));
+    pGeo.setDrawRange(0, 0);
     const pMat = new THREE.PointsMaterial({
       map: this.dustPlumeMap,
-      size: 16.5,
+      size: this.profile.plumeSize,
       vertexColors: true,
       transparent: true,
       opacity: 0.72,
@@ -1112,7 +1194,7 @@ export class Renderer3D implements IGameRenderer {
     this.plumePoints.frustumCulled = false;
     this.scene.add(this.plumePoints);
 
-    for (let i = 0; i < MAX_PLUMES; i++) {
+    for (let i = 0; i < maxPlumes; i++) {
       this.plumes.push({
         active: false,
         x: 0,
@@ -1129,8 +1211,9 @@ export class Renderer3D implements IGameRenderer {
   }
 
   private buildAmbientDust(): void {
-    this.dustPositions = new Float32Array(AMBIENT_DUST_COUNT * 3);
-    for (let i = 0; i < AMBIENT_DUST_COUNT; i++) {
+    const dustCount = this.profile.ambientDustCount;
+    this.dustPositions = new Float32Array(dustCount * 3);
+    for (let i = 0; i < dustCount; i++) {
       this.dustPositions[i * 3] = (Math.random() - 0.5) * AMBIENT_BOX_XZ;
       this.dustPositions[i * 3 + 1] = 1.5 + Math.random() * AMBIENT_BOX_Y;
       this.dustPositions[i * 3 + 2] = (Math.random() - 0.5) * AMBIENT_BOX_XZ;
@@ -1160,9 +1243,12 @@ export class Renderer3D implements IGameRenderer {
     life: number,
     hexColor: number,
   ): void {
-    for (let i = 0; i < this.grains.length; i++) {
-      const p = this.grains[i];
+    const n = this.grains.length;
+    for (let k = 0; k < n; k++) {
+      const idx = (this.grainCursor + k) % n;
+      const p = this.grains[idx];
       if (!p.active) {
+        this.grainCursor = (idx + 1) % n;
         p.active = true;
         p.x = x;
         p.y = y;
@@ -1188,9 +1274,12 @@ export class Renderer3D implements IGameRenderer {
     life: number,
     hexColor: number,
   ): void {
-    for (let i = 0; i < this.plumes.length; i++) {
-      const p = this.plumes[i];
+    const n = this.plumes.length;
+    for (let k = 0; k < n; k++) {
+      const idx = (this.plumeCursor + k) % n;
+      const p = this.plumes[idx];
       if (!p.active) {
+        this.plumeCursor = (idx + 1) % n;
         p.active = true;
         p.x = x;
         p.y = y;
@@ -1233,7 +1322,7 @@ export class Renderer3D implements IGameRenderer {
       );
     }
     if (withPlumes) {
-      const pCount = Math.min(18, Math.ceil(count * 0.3));
+      const pCount = Math.min(this.profile.burstPlumeCap, Math.ceil(count * 0.3));
       for (let i = 0; i < pCount; i++) {
         const a = Math.random() * Math.PI * 2;
         const sh = (0.2 + Math.random() * 0.6) * speedH * 0.6;
@@ -1319,111 +1408,52 @@ export class Renderer3D implements IGameRenderer {
     }
   }
 
-  private buildWormTubeMesh(worm: Worm, visual: WormTubeVisual, _time: number): void {
-    const segs = worm.segments;
-    const segCount = Math.min(segs.length, Math.floor(MAX_TUBE_RINGS / 2) - 1);
-    if (segCount < 2) {
+  private buildWormTubeMesh(worm: Worm, visual: WormTubeVisual): void {
+    // Analytic positions + outward normals for active rings only (no computeVertexNormals, no UV churn)
+    const res = writeTubeRings(
+      worm.segments,
+      MAX_TUBE_RINGS,
+      this.ringTables,
+      visual.positions,
+      visual.normals,
+      getDuneHeight,
+      DEPTH_SCALE,
+      TUBE_GIRTH,
+      this.tubeCenterYs,
+      this.tubeResult,
+    );
+    if (res.ringCount < 2) {
       visual.mesh.visible = false;
       return;
     }
 
-    const pos = visual.positions;
-    const uvs = visual.uvs;
-    let ringIdx = 0;
-
-    const writeRing = (
-      cx: number,
-      cy: number,
-      cz: number,
-      tx: number,
-      ty: number,
-      tz: number,
-      radius: number,
-      vCoord: number,
-    ): void => {
-      this.tempDir.set(tx, ty, tz);
-      const tLen = this.tempDir.length();
-      if (tLen > 1e-5) this.tempDir.divideScalar(tLen);
-      else this.tempDir.set(1, 0, 0);
-
-      const ref = Math.abs(this.tempDir.y) > 0.92 ? this.tempFallbackUp : this.tempRefUp;
-      this.tempRight.crossVectors(this.tempDir, ref).normalize();
-      this.tempNormUp.crossVectors(this.tempRight, this.tempDir).normalize();
-
-      const baseV = ringIdx * RING_VERTS * 3;
-      const baseUV = ringIdx * RING_VERTS * 2;
-      for (let s = 0; s <= RADIAL_SEGS; s++) {
-        const theta = (s / RADIAL_SEGS) * Math.PI * 2;
-        const cosT = Math.cos(theta);
-        const sinT = Math.sin(theta);
-
-        // Strictly taut, monolithic cylinder (zero wobbly larva ripples — armor rings are texture-perceived!)
-        const rx = cosT * radius;
-        const ry = sinT * radius;
-
-        const vi = baseV + s * 3;
-        pos[vi] = cx + this.tempRight.x * rx + this.tempNormUp.x * ry;
-        pos[vi + 1] = cy + this.tempRight.y * rx + this.tempNormUp.y * ry;
-        pos[vi + 2] = cz + this.tempRight.z * rx + this.tempNormUp.z * ry;
-
-        const ui = baseUV + s * 2;
-        uvs[ui] = (s / RADIAL_SEGS) * 2.0;
-        uvs[ui + 1] = vCoord;
-      }
-      ringIdx++;
-    };
-
-    const girth = 1.16;
-    for (let i = 0; i < segCount; i++) {
-      const seg = segs[i];
-      const next = segs[Math.min(segCount - 1, i + 1)];
-      const prev = segs[Math.max(0, i - 1)];
-
-      const wy = getDuneHeight(seg.x, seg.z) + seg.y * DEPTH_SCALE + seg.radius * 0.24;
-      const py = getDuneHeight(prev.x, prev.z) + prev.y * DEPTH_SCALE + prev.radius * 0.24;
-      const ny = getDuneHeight(next.x, next.z) + next.y * DEPTH_SCALE + next.radius * 0.24;
-
-      const tx = prev.x - next.x;
-      const ty = py - ny;
-      const tz = prev.z - next.z;
-
-      const baseR = seg.radius * girth;
-      writeRing(seg.x, wy, seg.z, tx, ty, tz, baseR, i * 0.24);
-
-      // Smooth midpoint ring for silky cylindrical bends
-      if (i < segCount - 1 && ringIdx < MAX_TUBE_RINGS - 1) {
-        const mx = (seg.x + next.x) * 0.5;
-        const my = (wy + ny) * 0.5;
-        const mz = (seg.z + next.z) * 0.5;
-        const rMid = ((seg.radius + next.radius) * 0.5) * girth;
-        writeRing(mx, my, mz, seg.x - next.x, wy - ny, seg.z - next.z, rMid, (i + 0.5) * 0.24);
-      }
-    }
-
-    // Closed tapered tail tip
-    const tail = segs[segCount - 1];
-    const tailPrev = segs[segCount - 2];
-    const tailY = getDuneHeight(tail.x, tail.z) + tail.y * DEPTH_SCALE + tail.radius * 0.24;
-    const ttx = tailPrev.x - tail.x;
-    const ttz = tailPrev.z - tail.z;
-    const tLen = Math.hypot(ttx, ttz) || 1;
-    writeRing(
-      tail.x - (ttx / tLen) * tail.radius * 1.15,
-      tailY - tail.radius * 0.16,
-      tail.z - (ttz / tLen) * tail.radius * 1.15,
-      ttx,
-      0,
-      ttz,
-      0.03,
-      segCount * 0.24,
-    );
-
+    const activeComponents = res.ringCount * this.ringTables.ringVerts * 3;
     visual.mesh.visible = true;
     visual.mat.color.set(worm.colors.bodyPrimary);
-    visual.geo.setDrawRange(0, (ringIdx - 1) * RADIAL_SEGS * 6);
-    (visual.geo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
-    (visual.geo.attributes.uv as THREE.BufferAttribute).needsUpdate = true;
-    visual.geo.computeVertexNormals();
+    visual.geo.setDrawRange(0, (res.ringCount - 1) * this.ringTables.radialSegs * 6);
+    visual.posAttr.clearUpdateRanges();
+    visual.posAttr.addUpdateRange(0, activeComponents);
+    visual.posAttr.needsUpdate = true;
+    visual.normAttr.clearUpdateRanges();
+    visual.normAttr.addUpdateRange(0, activeComponents);
+    visual.normAttr.needsUpdate = true;
+    visual.bounds.center.set(res.centerX, res.centerY, res.centerZ);
+    visual.bounds.radius = res.radius;
+  }
+
+  /** Uploads only the compacted active particle range. */
+  private commitPoints(points: THREE.Points, count: number): void {
+    const geo = points.geometry;
+    geo.setDrawRange(0, count);
+    if (count <= 0) return;
+    const pos = geo.attributes.position as THREE.BufferAttribute;
+    const col = geo.attributes.color as THREE.BufferAttribute;
+    pos.clearUpdateRanges();
+    pos.addUpdateRange(0, count * 3);
+    pos.needsUpdate = true;
+    col.clearUpdateRanges();
+    col.addUpdateRange(0, count * 3);
+    col.needsUpdate = true;
   }
 
   public render(state: GameState, dt: number): void {
@@ -1445,7 +1475,9 @@ export class Renderer3D implements IGameRenderer {
       if (segs.length < 2) return;
 
       if (tubeIdx < MAX_WORM_MESHES) {
-        this.buildWormTubeMesh(worm, this.wormTubes[tubeIdx], state.time);
+        // Fully buried rivals are hidden by the dunes anyway — skip CPU rebuild, upload and draw
+        const buried = worm !== player && maxSegmentY(segs) < BURIED_TUBE_Y;
+        if (!buried) this.buildWormTubeMesh(worm, this.wormTubes[tubeIdx]);
 
         const head = segs[0];
         const neck = segs[1];
@@ -1465,7 +1497,7 @@ export class Renderer3D implements IGameRenderer {
         this.tempPitchQuat.setFromAxisAngle(this.tempXAxis, 0.0);
         assembly.group.quaternion.copy(this.tempAlignQuat).multiply(this.tempPitchQuat);
         // Exact 1:1 scale match to tube body girth (1.16) — one unbroken terrifying armored cylinder!
-        assembly.group.scale.setScalar(head.radius * 1.16);
+        assembly.group.scale.setScalar(head.radius * TUBE_GIRTH);
         assembly.outerMat.color.set(worm.colors.bodyPrimary);
         assembly.teethMat.color.set(worm.colors.teeth);
         const mawPulse = 1 + Math.sin(state.time * (worm.boosting ? 11 : 4.5)) * 0.03;
@@ -1475,11 +1507,14 @@ export class Renderer3D implements IGameRenderer {
       }
 
       // Soft feathered terrain-hugging sand-swell patches (seamless blend into desert floor!)
+      const moundStride = this.profile.moundStride;
+      const strideScale = moundStride > 1 ? 1.12 : 1.0;
       for (let i = 0; i < segs.length; i++) {
         const seg = segs[i];
         if (seg.y >= SURFACE_COLLISION_Y || moundIdx >= MAX_SUBMERGED_MOUNDS) continue;
+        if (moundStride > 1 && i >= 4 && i % moundStride !== 0) continue;
         const terrainY = getDuneHeight(seg.x, seg.z);
-        const bowBoost = i < 4 ? 1.24 - i * 0.06 : 1.0;
+        const bowBoost = (i < 4 ? 1.24 - i * 0.06 : 1.0) * strideScale;
         this.dummyObj.position.set(seg.x, terrainY + 0.14, seg.z);
         this.dummyObj.rotation.set(0, Math.atan2(Math.cos(seg.angle), Math.sin(seg.angle)), 0);
         this.dummyObj.scale.set(seg.radius * 3.4 * bowBoost, 1, seg.radius * 3.8 * bowBoost);
@@ -1517,7 +1552,7 @@ export class Renderer3D implements IGameRenderer {
     // Soft feathered overlapping ovoid furrows (smooth continuous sand trench!)
     if (state.status !== 'PAUSED') {
       this.furrowAccum += clampedDt;
-      if (this.furrowAccum >= 0.04) {
+      if (this.furrowAccum >= this.profile.furrowInterval) {
         this.furrowAccum = 0;
         const stampFurrow = (w: Worm): void => {
           const seg = w.segments[3];
@@ -1689,10 +1724,14 @@ export class Renderer3D implements IGameRenderer {
     // Sand-grain cascade & volumetric golden backlit dust plumes
     if (state.status !== 'PAUSED') {
       this.wakeAccum += clampedDt;
-      if (this.wakeAccum >= 0.036) {
+      if (this.wakeAccum >= this.profile.wakeInterval) {
         this.wakeAccum = 0;
+        const cullSq = this.profile.wakeCullDistance * this.profile.wakeCullDistance;
         if (player.alive) this.spawnWake3D(player);
         for (const r of state.rivals) {
+          const cdx = r.x - this.camLook.x;
+          const cdz = r.z - this.camLook.z;
+          if (cdx * cdx + cdz * cdz > cullSq) continue;
           if (r.headY >= SURFACE_COLLISION_Y) {
             this.spawnWake3D(r);
           } else if (r.burrowState === 'TELEGRAPH') {
@@ -1704,12 +1743,11 @@ export class Renderer3D implements IGameRenderer {
         }
       }
 
+      // Compact active particles to the front of the buffers → draw & upload only what's alive
+      let grainCount = 0;
       for (let i = 0; i < this.grains.length; i++) {
         const p = this.grains[i];
-        if (!p.active) {
-          this.grainPositions[i * 3 + 1] = -999;
-          continue;
-        }
+        if (!p.active) continue;
         p.x += p.vx * clampedDt;
         p.y += p.vy * clampedDt;
         p.z += p.vz * clampedDt;
@@ -1719,25 +1757,23 @@ export class Renderer3D implements IGameRenderer {
         p.life -= clampedDt;
         if (p.life <= 0) {
           p.active = false;
-          this.grainPositions[i * 3 + 1] = -999;
           continue;
         }
-        this.grainPositions[i * 3] = p.x;
-        this.grainPositions[i * 3 + 1] = p.y;
-        this.grainPositions[i * 3 + 2] = p.z;
-        this.grainColors[i * 3] = p.color.r;
-        this.grainColors[i * 3 + 1] = p.color.g;
-        this.grainColors[i * 3 + 2] = p.color.b;
+        const o = grainCount * 3;
+        this.grainPositions[o] = p.x;
+        this.grainPositions[o + 1] = p.y;
+        this.grainPositions[o + 2] = p.z;
+        this.grainColors[o] = p.color.r;
+        this.grainColors[o + 1] = p.color.g;
+        this.grainColors[o + 2] = p.color.b;
+        grainCount++;
       }
-      this.grainPoints.geometry.attributes.position.needsUpdate = true;
-      this.grainPoints.geometry.attributes.color.needsUpdate = true;
+      this.commitPoints(this.grainPoints, grainCount);
 
+      let plumeCount = 0;
       for (let i = 0; i < this.plumes.length; i++) {
         const p = this.plumes[i];
-        if (!p.active) {
-          this.plumePositions[i * 3 + 1] = -999;
-          continue;
-        }
+        if (!p.active) continue;
         p.x += (p.vx + 2.8) * clampedDt;
         p.y += p.vy * clampedDt;
         p.z += (p.vz + 1.1) * clampedDt;
@@ -1747,19 +1783,19 @@ export class Renderer3D implements IGameRenderer {
         p.life -= clampedDt;
         if (p.life <= 0) {
           p.active = false;
-          this.plumePositions[i * 3 + 1] = -999;
           continue;
         }
         const fade = Math.min(1, (p.life / p.maxLife) * 1.4);
-        this.plumePositions[i * 3] = p.x;
-        this.plumePositions[i * 3 + 1] = p.y;
-        this.plumePositions[i * 3 + 2] = p.z;
-        this.plumeColors[i * 3] = p.color.r * fade;
-        this.plumeColors[i * 3 + 1] = p.color.g * fade;
-        this.plumeColors[i * 3 + 2] = p.color.b * fade;
+        const o = plumeCount * 3;
+        this.plumePositions[o] = p.x;
+        this.plumePositions[o + 1] = p.y;
+        this.plumePositions[o + 2] = p.z;
+        this.plumeColors[o] = p.color.r * fade;
+        this.plumeColors[o + 1] = p.color.g * fade;
+        this.plumeColors[o + 2] = p.color.b * fade;
+        plumeCount++;
       }
-      this.plumePoints.geometry.attributes.position.needsUpdate = true;
-      this.plumePoints.geometry.attributes.color.needsUpdate = true;
+      this.commitPoints(this.plumePoints, plumeCount);
     }
 
     this.shake = Math.max(0, this.shake - 5.5 * clampedDt);
@@ -1802,7 +1838,8 @@ export class Renderer3D implements IGameRenderer {
       const windX = 7.5 * clampedDt;
       const windZ = 2.8 * clampedDt;
       const halfXZ = AMBIENT_BOX_XZ * 0.5;
-      for (let i = 0; i < AMBIENT_DUST_COUNT; i++) {
+      const dustCount = this.profile.ambientDustCount;
+      for (let i = 0; i < dustCount; i++) {
         let dx = this.dustPositions[i * 3] + windX;
         let dz = this.dustPositions[i * 3 + 2] + windZ;
         if (dx - this.camLook.x > halfXZ) dx -= AMBIENT_BOX_XZ;

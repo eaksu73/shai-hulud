@@ -67,9 +67,15 @@ export class HudController {
   private lastCombo = -1;
   private lastAlertText = '';
   private lastStatus = '';
+  private radarBg: HTMLCanvasElement | null = null;
+  private lastRadarDraw = -Infinity;
+  private radarIntervalMs: number;
 
   constructor(callbacks: HudCallbacks) {
     this.callbacks = callbacks;
+    // Radar redraw cadence: ~30 Hz on desktop, ~15 Hz on touch devices (each redraw = 2D canvas re-upload)
+    const coarse = typeof window !== 'undefined' && !!window.matchMedia?.('(pointer: coarse)').matches;
+    this.radarIntervalMs = coarse ? 66 : 33;
 
     this.minimap = document.getElementById('minimap') as HTMLCanvasElement;
     const mctx = this.minimap.getContext('2d');
@@ -206,6 +212,7 @@ export class HudController {
   public update(state: GameState): void {
     if (state.status !== this.lastStatus) {
       this.lastStatus = state.status;
+      this.lastRadarDraw = -Infinity;
       this.titleEl.classList.toggle('hidden', state.status !== 'TITLE');
       this.pauseEl.classList.toggle('hidden', state.status !== 'PAUSED');
       this.gameOverEl.classList.toggle('hidden', state.status !== 'GAME_OVER');
@@ -250,7 +257,7 @@ export class HudController {
     const boostPct = Math.round(state.player.boostEnergy);
     if (boostPct !== this.lastBoostPct) {
       this.lastBoostPct = boostPct;
-      this.boostFillEl.style.width = `${boostPct}%`;
+      this.boostFillEl.style.transform = `scaleX(${boostPct / 100})`;
       this.boostPctEl.textContent = `${boostPct}%`;
       this.touchBoostBtn.style.setProperty('--boost-pct', `${boostPct}%`);
       this.touchBoostBtn.classList.toggle('depleted', boostPct < 5);
@@ -276,16 +283,15 @@ export class HudController {
     this.drawRadar(state);
   }
 
-  private drawRadar(state: GameState): void {
-    const ctx = this.mctx;
-    const w = this.minimap.width;
-    const h = this.minimap.height;
+  private getRadarBackground(w: number, h: number): HTMLCanvasElement {
+    if (this.radarBg && this.radarBg.width === w && this.radarBg.height === h) return this.radarBg;
+    const c = document.createElement('canvas');
+    c.width = w;
+    c.height = h;
+    const ctx = c.getContext('2d')!;
     const cx = w * 0.5;
     const cy = h * 0.5;
     const mapR = cx - 6;
-    const scale = mapR / ARENA_RADIUS;
-
-    ctx.clearRect(0, 0, w, h);
 
     // Radar background disc
     const bg = ctx.createRadialGradient(cx, cy, 4, cx, cy, mapR);
@@ -310,6 +316,27 @@ export class HudController {
     ctx.moveTo(cx, cy - mapR);
     ctx.lineTo(cx, cy + mapR);
     ctx.stroke();
+
+    this.radarBg = c;
+    return c;
+  }
+
+  private drawRadar(state: GameState): void {
+    const nowMs = performance.now();
+    if (nowMs - this.lastRadarDraw < this.radarIntervalMs) return;
+    this.lastRadarDraw = nowMs;
+
+    const ctx = this.mctx;
+    const w = this.minimap.width;
+    const h = this.minimap.height;
+    const cx = w * 0.5;
+    const cy = h * 0.5;
+    const mapR = cx - 6;
+    const scale = mapR / ARENA_RADIUS;
+
+    ctx.clearRect(0, 0, w, h);
+    // Static disc, rings & crosshair pre-rendered once
+    ctx.drawImage(this.getRadarBackground(w, h), 0, 0);
 
     // Rotating subtle seismic sweep line
     const sweepAngle = (state.time * 1.4) % (Math.PI * 2);
