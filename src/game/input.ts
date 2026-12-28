@@ -51,6 +51,7 @@ export class InputManager {
   private boundWindowPointerMove: (e: PointerEvent) => void;
   private boundPointerDown: (e: PointerEvent) => void;
   private boundPointerUp: (e: PointerEvent) => void;
+  private boundTouchPrevent: (e: TouchEvent) => void;
   private boundWheel: (e: WheelEvent) => void;
   private boundBlur: () => void;
   private boundVisibilityChange: () => void;
@@ -65,20 +66,39 @@ export class InputManager {
     this.boundWindowPointerMove = this.handleWindowPointerMove.bind(this);
     this.boundPointerDown = this.handlePointerDown.bind(this);
     this.boundPointerUp = this.handlePointerUp.bind(this);
+    this.boundTouchPrevent = this.handleTouchPrevent.bind(this);
     this.boundWheel = this.handleWheel.bind(this);
     this.boundBlur = this.handleBlur.bind(this);
     this.boundVisibilityChange = this.handleVisibilityChange.bind(this);
+
+    // Pre-mark touch devices once so the first steering touch never triggers a mid-game style recalc
+    if (
+      typeof document !== 'undefined' &&
+      document.body &&
+      !document.body.classList.contains?.('touch-device') &&
+      typeof window !== 'undefined' &&
+      (window.matchMedia?.('(pointer: coarse)').matches || (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0))
+    ) {
+      document.body.classList.add('touch-device');
+    }
 
     window.addEventListener('keydown', this.boundKeyDown, { passive: false });
     window.addEventListener('keyup', this.boundKeyUp);
     window.addEventListener('blur', this.boundBlur);
     document.addEventListener('visibilitychange', this.boundVisibilityChange);
+    // Non-passive touchstart/touchmove preventDefault tells iOS Safari to skip scroll/zoom/callout gesture delay
+    this.element.addEventListener('touchstart', this.boundTouchPrevent, { passive: false });
+    this.element.addEventListener('touchmove', this.boundTouchPrevent, { passive: false });
     this.element.addEventListener('pointermove', this.boundElementPointerMove);
     window.addEventListener('pointermove', this.boundWindowPointerMove);
     this.element.addEventListener('pointerdown', this.boundPointerDown);
     this.element.addEventListener('wheel', this.boundWheel, { passive: false });
     window.addEventListener('pointerup', this.boundPointerUp);
     window.addEventListener('pointercancel', this.boundPointerUp);
+  }
+
+  private handleTouchPrevent(e: TouchEvent): void {
+    if (e.cancelable) e.preventDefault();
   }
 
   public setTouchBoost(active: boolean): void {
@@ -195,7 +215,14 @@ export class InputManager {
     this.callbacks.onUserGesture?.();
 
     if (e.pointerType === 'touch') {
-      document.body.classList.add('touch-device');
+      if (typeof document !== 'undefined' && document.body && !document.body.classList.contains?.('touch-device')) {
+        document.body.classList.add('touch-device');
+      }
+      try {
+        this.element.setPointerCapture?.(e.pointerId);
+      } catch {
+        // Ignore browsers/synthetic events that reject pointer capture
+      }
       this.lastTouchTime = performance.now();
       this.lastMode = 'touch';
       this.activeTouches.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -331,6 +358,8 @@ export class InputManager {
     window.removeEventListener('keyup', this.boundKeyUp);
     window.removeEventListener('blur', this.boundBlur);
     document.removeEventListener('visibilitychange', this.boundVisibilityChange);
+    this.element.removeEventListener('touchstart', this.boundTouchPrevent);
+    this.element.removeEventListener('touchmove', this.boundTouchPrevent);
     this.element.removeEventListener('pointermove', this.boundElementPointerMove);
     window.removeEventListener('pointermove', this.boundWindowPointerMove);
     this.element.removeEventListener('pointerdown', this.boundPointerDown);

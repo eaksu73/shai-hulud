@@ -20,6 +20,7 @@ import {
   compute3DTargetFov,
   computePinchZoomDelta,
   stepFloatingJoystick,
+  TOUCH_JOYSTICK_DEADZONE,
   TOUCH_JOYSTICK_MAX_RADIUS,
 } from '../mobile.ts';
 import { GameSimulation, buildStraightPathHistory, sampleWormSegments } from '../simulation.ts';
@@ -607,6 +608,87 @@ describe('GameSimulation', () => {
       expect(screenToWorldCalls).toBe(1);
     } finally {
       mouseInput.dispose();
+      (globalThis as Record<string, unknown>).window = prevWindow;
+      (globalThis as Record<string, unknown>).document = prevDocument;
+    }
+  });
+
+  it('prevents iOS touch gesture delay, captures touch pointers, and uses a responsive deadzone', () => {
+    expect(TOUCH_JOYSTICK_DEADZONE).toBe(5);
+    expect(stepFloatingJoystick(0, 0, 3, 2).active).toBe(false);
+    expect(stepFloatingJoystick(0, 0, 6, 0).active).toBe(true);
+
+    const winHandlers = new Map<string, ((e: unknown) => void)[]>();
+    const docHandlers = new Map<string, ((e: unknown) => void)[]>();
+    const elHandlers = new Map<string, { fn: (e: unknown) => void; opts?: AddEventListenerOptions }[]>();
+    const captured: number[] = [];
+    const classes = new Set<string>();
+
+    const makeSimple = (map: Map<string, ((e: unknown) => void)[]>) => ({
+      addEventListener: (type: string, fn: (e: unknown) => void) => {
+        const list = map.get(type) ?? [];
+        list.push(fn);
+        map.set(type, list);
+      },
+      removeEventListener: (type: string, fn: (e: unknown) => void) => {
+        map.set(type, (map.get(type) ?? []).filter((f) => f !== fn));
+      },
+    });
+
+    const stage = {
+      addEventListener: (type: string, fn: (e: unknown) => void, opts?: AddEventListenerOptions) => {
+        const list = elHandlers.get(type) ?? [];
+        list.push({ fn, opts });
+        elHandlers.set(type, list);
+      },
+      removeEventListener: (type: string, fn: (e: unknown) => void) => {
+        elHandlers.set(type, (elHandlers.get(type) ?? []).filter((x) => x.fn !== fn));
+      },
+      setPointerCapture: (id: number) => {
+        captured.push(id);
+      },
+    } as unknown as HTMLElement;
+
+    const prevWindow = (globalThis as Record<string, unknown>).window;
+    const prevDocument = (globalThis as Record<string, unknown>).document;
+    (globalThis as Record<string, unknown>).window = {
+      ...makeSimple(winHandlers),
+      matchMedia: () => ({ matches: true }),
+    };
+    (globalThis as Record<string, unknown>).document = {
+      ...makeSimple(docHandlers),
+      hidden: false,
+      body: {
+        classList: {
+          add: (c: string) => classes.add(c),
+          contains: (c: string) => classes.has(c),
+        },
+      },
+    };
+
+    const input = new InputManager(stage, {});
+    try {
+      // Pre-marks touch-device at startup so first touch skips full style recalc
+      expect(classes.has('touch-device')).toBe(true);
+
+      // touchstart and touchmove must be non-passive and call preventDefault when cancelable
+      for (const evtName of ['touchstart', 'touchmove']) {
+        const entries = elHandlers.get(evtName) ?? [];
+        expect(entries.length).toBe(1);
+        expect(entries[0].opts?.passive).toBe(false);
+        let prevented = false;
+        entries[0].fn({ cancelable: true, preventDefault: () => { prevented = true; } });
+        expect(prevented).toBe(true);
+      }
+
+      // Touch pointerdown locks pointer capture onto stage
+      const down = (elHandlers.get('pointerdown') ?? [])[0].fn;
+      down({ pointerType: 'touch', pointerId: 7, clientX: 120, clientY: 400, button: 0 });
+      expect(captured).toEqual([7]);
+    } finally {
+      input.dispose();
+      expect((elHandlers.get('touchstart') ?? []).length).toBe(0);
+      expect((elHandlers.get('touchmove') ?? []).length).toBe(0);
       (globalThis as Record<string, unknown>).window = prevWindow;
       (globalThis as Record<string, unknown>).document = prevDocument;
     }

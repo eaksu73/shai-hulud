@@ -70,6 +70,8 @@ export class HudController {
   private radarBg: HTMLCanvasElement | null = null;
   private lastRadarDraw = -Infinity;
   private radarIntervalMs: number;
+  private pendingJoystick: TouchJoystickVisual | null = null;
+  private joystickDirty = false;
 
   constructor(callbacks: HudCallbacks) {
     this.callbacks = callbacks;
@@ -139,6 +141,13 @@ export class HudController {
       this.touchBoostBtn.classList.remove('pressed');
       this.callbacks.onTouchBoostChange(false);
     };
+    this.touchBoostBtn.addEventListener(
+      'touchstart',
+      (e) => {
+        if (e.cancelable) e.preventDefault();
+      },
+      { passive: false },
+    );
     this.touchBoostBtn.addEventListener('pointerdown', (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -188,6 +197,15 @@ export class HudController {
   }
 
   public updateTouchJoystick(j: TouchJoystickVisual): void {
+    // Batch DOM transform writes to once per animation frame (avoids 120Hz style thrashing on ProMotion iPhones)
+    this.pendingJoystick = j;
+    this.joystickDirty = true;
+  }
+
+  private flushTouchJoystick(): void {
+    if (!this.joystickDirty || !this.pendingJoystick) return;
+    this.joystickDirty = false;
+    const j = this.pendingJoystick;
     this.touchJoystickEl.classList.toggle('hidden', !j.visible);
     if (!j.visible) return;
     this.touchJoystickEl.style.transform = `translate3d(${j.originX}px, ${j.originY}px, 0) translate(-50%, -50%)`;
@@ -210,6 +228,7 @@ export class HudController {
   }
 
   public update(state: GameState): void {
+    this.flushTouchJoystick();
     if (state.status !== this.lastStatus) {
       this.lastStatus = state.status;
       this.lastRadarDraw = -Infinity;

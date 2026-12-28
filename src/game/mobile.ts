@@ -1,4 +1,4 @@
-export const TOUCH_JOYSTICK_DEADZONE = 8;
+export const TOUCH_JOYSTICK_DEADZONE = 5;
 
 export interface DeviceTraits {
   coarsePointer: boolean;
